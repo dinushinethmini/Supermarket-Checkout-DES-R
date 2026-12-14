@@ -1,0 +1,384 @@
+---
+title: "Mini Project"
+author: "Dinushi Gunathilaka (S/20/375)"
+date: "2025-07-25"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+## (a) Introduction
+- The goal of this project is to simulate the operation of a supermarket checkout system using **Discrete-Event Simulation (DES)**.
+- The supermarket operates from 8:00 AM to 9:00 PM (780 minutes) with 4 checkout counters. 
+- Customers arrive following a Poisson process with an average of 5 customers per minute. 
+- After shopping (duration ~ Log-Normal(0, 0.5)), customers proceed to the checkout, choosing the shortest available queue. 
+- Service times at counters follow Exponential distributions with different rates.
+
+#### This simulation helps supermarket management evaluate:
+
+- Average customer waiting time at each checkout
+
+- Average total time spent in the supermarket
+
+- Utilization of each cashier
+
+- Total number of customers served per day
+
+## (b) Methodology
+The simulation is modeled using the following components:
+
+### Key Variables
+- Customer attributes: arrival time, shopping time, queue join time, service start/end times.
+
+- Counters: Each of the 4 checkout counters has its own queue and cashier.
+
+- Event list: Priority queue managing future events: arrival, shopping_done, and service_end.
+
+### Event Logic
+- Arrival: A customer arrives and a shopping duration is generated.
+
+- Shopping Done: The customer selects the shortest queue. If the cashier is free, service begins.
+
+- Service End: The cashier either starts the next customer's service or becomes idle.
+
+- The simulation runs from t = 0 to t = 780. Customers entering before 9:00 PM are allowed to complete their shopping and checkout even after closing time.
+
+#### the variables that fully describe the status of the system at any point in time
+  
+  #### Counter Variables
+  
+    N_A	- Number of arrivals by time t
+    N_D	- Number of departures (completed services) by time t
+  
+  #### System State Variables
+  
+    n_i - Number of customers in the queue (including service) at counter i, i=1,2,3,4
+    S_i - Status of server at counter i: 1 = busy, 0 = idle
+    C	- Total number of customers currently in the supermarket
+  
+  #### Event List [t_A,t_S1,t_S2,t_S3,t_S4]
+  
+    t_A - Arrival time of the next customer
+  
+    t_Sh - Shopping completion time	
+  
+  
+    t_Si - Service completion time at counter i (if busy) where i =1,2,3,4
+  
+  
+#### All possible events that can occur during the simulation
+  
+  	- Customer Arrival (t_A): New customer enters, starts shopping.
+  	- Shopping Completion: Customer finishes shopping, selects and joins the shortest queue.
+  	- Service Start at Counter i: Customer at front of queue i begins service if cashier is idle.
+  	- Service Completion at Counter(t_Si): Customer at counter i completes service and departs.
+    - Supermarket Closing: No new arrivals after 9:00 p.m.; system continues until all customers are served
+    
+
+
+### Simulation Implementation
+
+```{r}
+simulation_function <- function() {
+
+  # Parameters
+  open_time <- 0
+  close_time <- 780  # from 8:00 AM to 9:00 PM (780 minutes)
+  arrival_rate <- 5
+  service_rates <- c(1/2.5, 1/3, 1/3.5, 1/4)
+
+  # Event types
+  ARRIVAL <- "arrival"
+  SHOP_DONE <- "shopping_done"
+  SERVICE_END <- "service_end"
+
+  # State variables
+  event_list <- data.frame(time = numeric(),
+                           type = character(),
+                           customer_id = integer(),
+                           stringsAsFactors = FALSE)
+
+
+  checkout_queues <- list(integer(0), integer(0), integer(0), integer(0))
+  cashier_status <- rep(FALSE, 4)
+  cashier_busy_time <- rep(0, 4)
+  last_busy_start <- rep(0, 4)
+  customers <- list()
+  customer_id <- 0
+
+
+  # Helper functions
+  get_interarrival <- function() rexp(1, arrival_rate)
+
+  get_shopping_time <- function() rlnorm(1, meanlog = 0, sdlog = 0.5)
+  get_service_time <- function(counter_id) rexp(1, rate = service_rates[counter_id])
+
+  schedule_event <- function(event_time, event_type, cid) {
+    event_list <<- rbind(event_list, 
+                          data.frame(time = event_time,      
+                                  type = event_type,      
+                                  customer_id = cid,      
+                                  stringsAsFactors = FALSE))  
+  
+}
+
+# Schedule first arrival
+current_time <- 0
+schedule_event(current_time + get_interarrival(), ARRIVAL, customer_id)
+
+  while (nrow(event_list) > 0) {                                                  
+  event_list <- event_list[order(event_list$time), ]                           
+  current_event <- event_list[1, ]                                            
+  event_list <- event_list[-1, ]                                                
+
+  current_time <- current_event$time                                            
+  event_type <- current_event$type                                              
+  cid <- current_event$customer_id                                              
+
+  
+# --PROCESS CUSTOMER ARRIVAL EVENT--
+  if (event_type == ARRIVAL) {                                                 
+    if (current_time <= close_time) {                                           
+      shopping_time <- get_shopping_time()                                     
+      
+      customers[[cid + 1]] <- list(                                            
+        id = cid,                                                              
+        arrival = current_time,                                                 
+        shop_done = current_time + shopping_time                                
+      )
+      schedule_event(current_time + shopping_time, SHOP_DONE, cid)              
+      customer_id <- customer_id + 1                                            
+      schedule_event(current_time + get_interarrival(), ARRIVAL, customer_id)   
+    }
+  }
+
+  
+# --PROCESS SHOPPING COMPLETION EVENT--
+  else if (event_type == SHOP_DONE) {                                           
+    cust <- customers[[cid + 1]]                                                
+    lengths <- sapply(checkout_queues, length) + as.integer(cashier_status)     
+                                                                                
+                                                                               
+    chosen_counter <- which.min(lengths)                                       
+    cust$counter <- chosen_counter                                              
+    cust$queue_join <- current_time                                             
+    customers[[cid + 1]] <- cust                                               
+
+    if (!cashier_status[chosen_counter]) {                                      
+      cashier_status[chosen_counter] <- TRUE                                    
+      last_busy_start[chosen_counter] <- current_time                           
+      service_time <- get_service_time(chosen_counter)                          
+      cust$service_start <- current_time                                        
+      cust$service_end <- current_time + service_time                           
+      customers[[cid + 1]] <- cust                                              
+      schedule_event(cust$service_end, SERVICE_END, cid)                        
+    } else {                                                                    
+      checkout_queues[[chosen_counter]] <- c(checkout_queues[[chosen_counter]], cid)  
+                                                                                     
+                                                                                    
+    }
+  }
+
+# --PROCESS SERVICE COMPLETION EVENT
+  else if (event_type == SERVICE_END) {                                        
+    cust <- customers[[cid + 1]]                                               
+    counter <- cust$counter                                                     
+    cashier_busy_time[counter] <- cashier_busy_time[counter] + (current_time - last_busy_start[counter]) 
+                                                                                                         
+    cust$service_end <- current_time                                           
+    customers[[cid + 1]] <- cust                                               
+
+    if (length(checkout_queues[[counter]]) > 0) {                              
+      next_cid <- checkout_queues[[counter]][1]                                
+      checkout_queues[[counter]] <- checkout_queues[[counter]][-1]             
+      next_cust <- customers[[next_cid + 1]]                                   
+      next_cust$service_start <- current_time                                  
+      service_time <- get_service_time(counter)                                
+      next_cust$service_end <- current_time + service_time                    
+      customers[[next_cid + 1]] <- next_cust                                   
+      last_busy_start[counter] <- current_time                                 
+      schedule_event(next_cust$service_end, SERVICE_END, next_cid)             
+    } else {                                                                   
+      cashier_status[counter] <- FALSE                                         
+    }
+  }
+}
+
+  # Performance Matrices
+  customer_data <- do.call(rbind, lapply(customers, function(cust) {
+    data.frame(
+      id = cust$id,
+      arrival = cust$arrival,
+      shop_done = cust$shop_done,
+      queue_join = cust$queue_join,
+      service_start = cust$service_start,
+      service_end = cust$service_end,
+      counter = cust$counter,
+      wait_time = cust$service_start - cust$queue_join,
+      total_time = cust$service_end - cust$arrival
+    )
+  }))
+
+  avg_wait_by_counter <- tapply(customer_data$wait_time, customer_data$counter, mean)
+  total_customers <- length(customers)
+
+ last_event_time <- max(sapply(customers, function(cust) cust$service_end), na.rm = TRUE)
+ utilisation <- cashier_busy_time / last_event_time  
+
+  avg_total_time <- mean(customer_data$total_time)
+
+  return(list(
+    utilisation = utilisation,
+    customer_data = customer_data,
+    avg_wait_by_counter = avg_wait_by_counter,
+    avg_total_time = avg_total_time,
+    total_customers = total_customers
+  ))
+}
+
+```
+
+## (c) Results
+```{r}
+set.seed(123)  
+n_runs <- 10
+results <- replicate(n_runs, simulation_function(), simplify = FALSE)
+
+df <- results[[1]]$customer_data
+
+# Extract and average results across all independent replications
+util_matrix <- do.call(rbind, lapply(results, function(res) res$utilisation))
+avg_utilisation <- colMeans(util_matrix)
+
+wait_matrix <- do.call(rbind, lapply(results, function(res) res$avg_wait_by_counter))
+avg_wait_all <- colMeans(wait_matrix)
+
+avg_total_times <- sapply(results, function(res) res$avg_total_time)
+mean_total_time <- mean(avg_total_times)
+
+avg_customers <- mean(sapply(results, function(res) res$total_customers))
+
+head(df)
+
+hist(df$arrival,
+     main = "Histogram of Customer Arrivals",
+     xlab = "Arrival Time (minutes)",
+     col = "green", border = "blue")
+
+
+hist(df$shop_done,
+     main = "Histogram of Customer Shopping Completion",
+     xlab = "Shopping Completion Time (minutes)",
+     col = "green", border = "blue")
+
+
+hist(df$service_start,
+     main = "Histogram of Cashier Service Start",
+     xlab = "Service Start Time (minutes)",
+     col = "green", border = "blue")
+
+
+hist(df$service_end,
+     main = "Histogram of Cashier Service Completion",
+     xlab = "Service Completion Time (minutes)",
+     col = "green", border = "blue")
+
+```
+
+
+```{r}
+boxplot(wait_time ~ counter, data = df,
+        main = "Boxplot of Customer Wait Times by Checkout Counter",
+        xlab = "Checkout Counter",
+        ylab = "Wait Time (minutes)",
+        col = c("yellow", "red", "pink", "blue"))
+```
+
+##### Interpretation
+The plot indicates a clear trend of increasing customer wait times from Counter 1 to Counter 4. This could be due to uneven workload distribution, staffing issues, or differences in checkout speed. Immediate operational adjustments are needed, especially at Counter 4, to reduce customer delays and improve service efficiency.
+
+```{r}
+boxplot(total_time ~ counter, data = df,
+        main = "Boxplot of Total Time in Supermarket by Checkout Counter",
+        xlab = "Checkout Counter",
+        ylab = "Total Time (minutes)",
+        col = c("purple", "yellow", "red", "blue"))
+
+```
+
+##### Interpretation
+Counter 1 has the shortest total time, indicating faster overall service.
+Counter 4 not only has the highest total time but also shows a wider spread, pointing to inconsistent service durations.
+
+This trend may be caused by:
+
+Uneven distribution of customers, causing overload at certain counters.
+Inefficiencies or delays in the checkout process.
+Potential staffing or system issues at the higher-numbered counters.
+
+```{r}
+hist(df$total_time,
+     main = "Histogram of Total Time in Supermarket",
+     xlab = "Total Time (minutes)",
+     col = "skyblue", border = "white")
+
+```
+
+##### Interpretation
+- Most customers are spending more than 1000 minutes in the supermarket.
+- A lot of them are even staying for over 2000 minutes that’s more than 30 hours.
+- This isn’t just a few extreme cases but it’s happening to many customers.
+- That means the system is struggling badly and can’t handle the crowd.
+- The likely reasons are:
+      Too many customers coming in (high arrival rate)
+      Not enough checkout counters
+      Slow service times.
+
+
+
+```{r}
+# Output results
+cat("Average waiting time by counter over", n_runs, "runs (minutes):\n")
+print(round(avg_wait_all, 2))
+  
+cat("\nAverage cashier utilization over", n_runs, "runs:\n")
+for (i in 1:4) {
+  cat(sprintf("Counter %d: %.2f%%\n", i, avg_utilisation[i] * 100))
+}
+
+cat("\nAverage total time in supermarket:", round(mean_total_time, 2), "minutes\n")
+cat("Average number of customers per run:", round(avg_customers), "\n")
+```
+
+## Discussion
+Across `r n_runs` independent simulation runs, the average waiting times by counter are `r sprintf("%.2f", avg_wait_all[1])`, `r sprintf("%.2f", avg_wait_all[2])`, `r sprintf("%.2f", avg_wait_all[3])`, and `r sprintf("%.2f", avg_wait_all[4])` minutes respectively. These figures are extremely high and unrealistic for any practical supermarket environment. Normally, customers expect to wait only a few minutes, not over 15--24 hours. This suggests that the system is heavily overloaded, most likely due to a very high customer arrival rate and insufficient service capacity.
+
+The average total time in the supermarket is about `r sprintf("%.2f", mean_total_time)` minutes per customer. This indicates that customers are spending most of their time waiting, not shopping. Such inefficiency reflects poor system design and severely impacts customer satisfaction.
+
+The average number of customers per run is `r round(avg_customers)`, which is consistent with an exponential interarrival time with rate 5 per minute (i.e., a customer every 12 seconds). With only 4 checkout counters, this volume creates bottlenecks in the system and significantly increases queue lengths.
+
+The average cashier utilizations across the 4 counters are `r sprintf("%.2f%%", avg_utilisation[1]*100)`, `r sprintf("%.2f%%", avg_utilisation[2]*100)`, `r sprintf("%.2f%%", avg_utilisation[3]*100)`, and `r sprintf("%.2f%%", avg_utilisation[4]*100)` respectively. 
+This indicates that cashiers 3 and 4 are nearly fully utilized, with counter 4 operating at almost 100%.
+Such high utilization means these counters are constantly busy, and any additional customers must wait longer, resulting in queue build-up.
+
+## Conclusion
+The simulation results clearly indicate that the current system configuration is inadequate to handle the customer load. Long customer waiting times and near-full cashier utilization imply that the supermarket is understaffed relative to customer demand.
+
+## To improve the system:
+
+- The number of counters should be increased.
+
+- The service time per customer should be reduced (by increasing cashier efficiency or introducing self-checkout systems).
+
+- The customer arrival rate needs to be managed (e.g., through promotions during off-peak times).
+
+Implementing any of these changes would help reduce queue lengths, shorten waiting times, and improve the overall customer experience.
+
+
+
+
+
+
+
+
